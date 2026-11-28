@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-BASE_URL="https://github.com/nishtahir/antec-flux-pro-display/releases/latest/download/"
+BASE_URL="https://github.com/runningman84/antec-flux-pro-display/releases/latest/download/"
 PACKAGE="af-pro-display.deb"
 CHECKSUM_FILE="af-pro-display.deb.sha256"
 

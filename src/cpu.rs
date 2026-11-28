@@ -14,10 +14,10 @@ pub fn default_cpu_device() -> Option<String> {
     // This is common for AMD CPUs where Tctl is used to represent the CPU temperature.
     for hwmon in fs::read_dir("/sys/class/hwmon").ok()? {
         let path = hwmon.ok()?.path();
-        if let Ok(label) = fs::read_to_string(format!("{}/temp1_label", path.display())) {
-            if label.trim() == "Tctl" {
-                return Some(format!("{}/temp1_input", path.display()));
-            }
+        if let Ok(label) = fs::read_to_string(format!("{}/temp1_label", path.display()))
+            && label.trim() == "Tctl"
+        {
+            return Some(format!("{}/temp1_input", path.display()));
         }
     }
 
@@ -31,4 +31,24 @@ pub fn default_cpu_device() -> Option<String> {
 
     eprintln!("Could not find CPU temp path");
     None
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_read_temp() {
+        let path =
+            std::env::temp_dir().join(format!("af-pro-display-cpu-test-{}", std::process::id()));
+        fs::write(&path, "42000\n").unwrap();
+        let temp = read_temp(path.to_str().unwrap());
+        fs::remove_file(&path).ok();
+        assert_eq!(temp, Some(42.0));
+    }
+
+    #[test]
+    fn test_read_temp_missing_file() {
+        assert_eq!(read_temp("/nonexistent/temp1_input"), None);
+    }
 }

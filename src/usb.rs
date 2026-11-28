@@ -7,10 +7,11 @@ pub const PRODUCT_ID: u16 = 0x0522;
 
 pub struct UsbDevice {
     handle: rusb::DeviceHandle<rusb::GlobalContext>,
+    debug: bool,
 }
 
 impl UsbDevice {
-    pub fn open(vendor_id: u16, product_id: u16) -> Result<Self> {
+    pub fn open(vendor_id: u16, product_id: u16, debug: bool) -> Result<Self> {
         match rusb::open_device_with_vid_pid(vendor_id, product_id) {
             Some(handle) => {
                 // Detach the kernel driver if it is attached
@@ -23,7 +24,10 @@ impl UsbDevice {
                     eprintln!("Error claiming interface: {e:?}");
                     std::process::exit(1);
                 });
-                Ok(Self { handle })
+                Ok(Self {
+                    handle,
+                    debug,
+                })
             }
             None => {
                 // Check if device is visible at all
@@ -60,8 +64,33 @@ impl UsbDevice {
     }
 
     pub fn send_payload(&self, cpu_temp: &Option<f32>, gpu_temp: &Option<f32>) {
-        let payload = generate_payload(cpu_temp, gpu_temp);
+        let mut payload = generate_payload(cpu_temp, gpu_temp);
 
+        // The display expects the full-size HID report: the 12-byte packet
+        // zero-padded to the endpoint's max packet size (64 bytes). The
+        // official iUnity service and Linux's hidraw interface both send the
+        // padded report; with a short packet the display only updates the
+        // fields within the bytes that are actually written (CPU), and the
+        // GPU field stays stale/blank.
+        let report_size = self
+            .endpoint()
+            .map(|(_, max_packet)| max_packet as usize)
+            .unwrap_or(64)
+            .max(payload.len());
+        payload.resize(report_size, 0);
+
+        self.write_report(&payload);
+    }
+
+    /// Writes an arbitrary byte sequence to the display's OUT endpoint,
+    /// without padding or other modification. Used by the probe mode.
+    pub fn send_raw(&self, data: &[u8]) {
+        self.write_report(data);
+    }
+
+    /// Finds the first interrupt OUT endpoint (if any) and returns its
+    /// (address, max packet size).
+    fn endpoint(&self) -> Option<(u8, u16)> {
         let config_desc = match self.handle.device().config_descriptor(0) {
             Ok(desc) => desc,
             Err(e) => {
@@ -69,8 +98,7 @@ impl UsbDevice {
                 std::process::exit(1);
             }
         };
-        // Find the first bulk OUT endpoint
-        let endpoint_address = config_desc
+        config_desc
             .interfaces()
             .flat_map(|interface| interface.descriptors())
             .flat_map(|desc| desc.endpoint_descriptors())
@@ -78,7 +106,15 @@ impl UsbDevice {
                 endpoint.transfer_type() == rusb::TransferType::Interrupt
                     && endpoint.direction() == rusb::Direction::Out
             })
-            .map(|endpoint| endpoint.address())
+            .map(|endpoint| (endpoint.address(), endpoint.max_packet_size()))
+    }
+
+    /// Writes `data` to the display's OUT endpoint, claiming the interface
+    /// first (necessary to avoid IO errors).
+    fn write_report(&self, data: &[u8]) {
+        let endpoint_address = self
+            .endpoint()
+            .map(|(address, _)| address)
             // This appears to be the correct endpoint on my machine
             // Seems reasonable as the default
             .unwrap_or(0x03);
@@ -101,9 +137,17 @@ impl UsbDevice {
             std::process::exit(1);
         });
 
+        if self.debug {
+            eprintln!(
+                "debug: endpoint {endpoint_address:#04x}, sending {} bytes: {}",
+                data.len(),
+                data.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
+            );
+        }
+
         match self
             .handle
-            .write_bulk(endpoint_address, &payload, Duration::from_millis(1000))
+            .write_bulk(endpoint_address, data, Duration::from_millis(1000))
         {
             Ok(_) => (),
             Err(e) => {
